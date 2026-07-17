@@ -17,7 +17,7 @@ JSON/pydantic-схемы промежуточных структур и план
    в контекст LLM целиком. Это исключает шум от chunking / top-k / разных KB.
 3. **Dify без Knowledge Base.** 10 параграфов подаются в Workflow как текстовый Input
    из Python-скрипта-раннера. Сравниваем движки оркестрации, не встроенные индексы.
-4. **Одна LLM на все шаги:** `google/gemini-1.5-flash` через OpenRouter.
+4. **Одна LLM на все шаги:** `google/gemma-4-26b-a4b-it:free` через OpenRouter.
 5. **Эмбеддинги / Ollama** в этом дизайне **не используются** (осознанный отказ от
    retrieval для честности и экономии сложности).
 
@@ -249,7 +249,7 @@ class PipelineOutput(BaseModel):
 
 ### 4.1. Общее (обязательно идентично)
 
-- Модель: `google/gemini-1.5-flash` (OpenRouter).
+- Модель: `google/gemma-4-26b-a4b-it:free` (OpenRouter). В Dify (OpenRouter provider) модель отображается как `gemma-4-26b-a4b-it`, соответствует OpenRouter id `google/gemma-4-26b-a4b-it:free`.
 - Системные/пользовательские промпты Generate / Verify / Correct (один источник правды,
   например `prompts/*.txt` или константы, копируемые в Dify).
 - Сериализация 10 параграфов.
@@ -421,7 +421,7 @@ Throttle: пауза 3–4 с между запросами → 30 вопрос�
 | Высокая доля Correct (p≫0.3) | Не раздувать final; при нехватке квоты сократить final до 20 и явно указать в отчёте. |
 | Dify и LangGraph расходуют один OpenRouter-ключ | Единый учёт вызовов; не гонять обе системы параллельно в один день без бюджета. |
 | Стохастика модели | temperature зафиксировать (рекомендация: `0` или `0.1`); один seed сплита; не перезапускать final «пока не понравится». |
-| Gemini 1.5 Flash исчезнет/сменит id на OpenRouter | Зафиксировать фактический model id в `.env` (`OPENROUTER_MODEL`); при смене — одна строка в DESIGN/PROGRESS и одинаково в обеих системах. |
+| Google gemma-4-26b-a4b-it:free исчезнет/сменит id на OpenRouter | Зафиксировать фактический model id в `.env` (`OPENROUTER_MODEL`); при смене — одна строка в DESIGN/PROGRESS и одинаково в обеих системах. |
 
 ---
 
