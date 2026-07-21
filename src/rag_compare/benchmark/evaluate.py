@@ -21,8 +21,12 @@ from rag_compare.common.schemas import (
 
 SystemName = Literal["langgraph", "dify"]
 
+# Системы, которые должны быть успешны для парного среза
+PAIRED_SYSTEMS: frozenset[SystemName] = frozenset({"langgraph", "dify"})
+
 # Куда пишем сводную таблицу (относительно cwd при запуске CLI)
 DEFAULT_REPORT_PATH = Path("reports") / "metrics_summary.md"
+DEFAULT_PAIRED_REPORT_PATH = Path("reports") / "metrics_paired.md"
 
 
 class EvaluationRecord(BaseModel):
@@ -224,6 +228,27 @@ def group_by_system(
     return dict(grouped)
 
 
+def filter_paired_successful(
+    records: Sequence[EvaluationRecord],
+) -> list[EvaluationRecord]:
+    """Оставить только question_id, где langgraph и dify обе success=true.
+
+    Для каждого такого id возвращаются обе записи (по одной на систему).
+    """
+    by_question: dict[str, dict[SystemName, EvaluationRecord]] = defaultdict(dict)
+    for record in records:
+        by_question[record.question_id][record.system] = record
+
+    paired_ids: set[str] = set()
+    for question_id, systems in by_question.items():
+        if not PAIRED_SYSTEMS.issubset(systems):
+            continue
+        if all(systems[system].success for system in PAIRED_SYSTEMS):
+            paired_ids.add(question_id)
+
+    return [r for r in records if r.question_id in paired_ids]
+
+
 def _fmt_pct(value: float) -> str:
     """Формат процента (уже 0..100)."""
     return f"{value:.1f}%"
@@ -241,7 +266,11 @@ def _fmt_score(value: float) -> str:
     return f"{value:.3f}"
 
 
-def format_metrics_markdown(metrics: Sequence[SystemMetrics]) -> str:
+def format_metrics_markdown(
+    metrics: Sequence[SystemMetrics],
+    *,
+    paired_only: bool = False,
+) -> str:
     """Собрать Markdown-таблицу сравнения систем."""
     # Стабильный порядок колонок: langgraph, затем dify, затем прочие
     order = {"langgraph": 0, "dify": 1}
@@ -264,12 +293,24 @@ def format_metrics_markdown(metrics: Sequence[SystemMetrics]) -> str:
         ["Joint F1", *[_fmt_score(m.joint_f1) for m in ordered]],
     ]
 
-    lines = [
-        "# Сводка метрик: LangGraph vs Dify",
-        "",
-        "| " + " | ".join(headers) + " |",
-        "| " + " | ".join(["---"] * len(headers)) + " |",
-    ]
+    title = "# Сводка метрик: LangGraph vs Dify"
+    if paired_only:
+        title += " (парный срез)"
+
+    lines = [title, ""]
+    if paired_only:
+        lines.append(
+            "> Только вопросы, где **обе** системы завершились с `success=true` "
+            "(честное сравнение без артефактов квоты/ошибок одной стороны)."
+        )
+        lines.append("")
+
+    lines.extend(
+        [
+            "| " + " | ".join(headers) + " |",
+            "| " + " | ".join(["---"] * len(headers)) + " |",
+        ]
+    )
     for row in rows:
         lines.append("| " + " | ".join(row) + " |")
     lines.append("")
@@ -285,14 +326,23 @@ def evaluate_results(records: Sequence[EvaluationRecord]) -> list[SystemMetrics]
 def run_evaluation(
     results_path: Path,
     report_path: Path = DEFAULT_REPORT_PATH,
+    *,
+    paired_only: bool = False,
 ) -> str:
     """Загрузить results, посчитать метрики, сохранить и вернуть Markdown."""
     records = load_results(results_path)
     if not records:
         raise ValueError(f"файл результатов пуст: {results_path}")
 
+    if paired_only:
+        records = filter_paired_successful(records)
+        if not records:
+            raise ValueError(
+                "парный срез пуст: нет question_id, где langgraph и dify обе success=true"
+            )
+
     metrics = evaluate_results(records)
-    markdown = format_metrics_markdown(metrics)
+    markdown = format_metrics_markdown(metrics, paired_only=paired_only)
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(markdown, encoding="utf-8")
@@ -313,8 +363,20 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--report",
         type=Path,
-        default=DEFAULT_REPORT_PATH,
-        help=f"Путь к Markdown-отчёту (по умолчанию: {DEFAULT_REPORT_PATH}).",
+        default=None,
+        help=(
+            "Путь к Markdown-отчёту "
+            f"(по умолчанию: {DEFAULT_REPORT_PATH} или {DEFAULT_PAIRED_REPORT_PATH} "
+            "при --paired-only)."
+        ),
+    )
+    parser.add_argument(
+        "--paired-only",
+        action="store_true",
+        help=(
+            "Считать метрики только по question_id, где langgraph и dify "
+            "обе завершились с success=true."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -322,9 +384,18 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> None:
     """Точка входа ``python -m rag_compare.benchmark.evaluate``."""
     args = _parse_args(argv)
-    markdown = run_evaluation(args.results, report_path=args.report)
+    report_path = args.report
+    if report_path is None:
+        report_path = (
+            DEFAULT_PAIRED_REPORT_PATH if args.paired_only else DEFAULT_REPORT_PATH
+        )
+    markdown = run_evaluation(
+        args.results,
+        report_path=report_path,
+        paired_only=args.paired_only,
+    )
     print(markdown)
-    print(f"Отчёт сохранён: {args.report}", file=sys.stderr)
+    print(f"Отчёт сохранён: {report_path}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,37 @@
 
 from __future__ import annotations
 
-from rag_compare.benchmark.evaluate import answer_em, answer_f1, joint_f1, support_f1
+from rag_compare.benchmark.evaluate import (
+    EvaluationRecord,
+    answer_em,
+    answer_f1,
+    compute_metrics,
+    filter_paired_successful,
+    joint_f1,
+    support_f1,
+)
 from rag_compare.common.schemas import SupportingFact
+
+
+def _record(
+    question_id: str,
+    system: str,
+    *,
+    success: bool = True,
+) -> EvaluationRecord:
+    """Минимальная запись results JSONL для тестов фильтрации."""
+    return EvaluationRecord(
+        question_id=question_id,
+        system=system,  # type: ignore[arg-type]
+        success=success,
+        corrected=False,
+        final_answer="answer",
+        final_supporting_facts=[],
+        total_latency_ms=100.0,
+        total_llm_calls=2,
+        gold_answer="gold",
+        gold_supporting_facts=[],
+    )
 
 
 def test_answer_em_exact_after_lowercase() -> None:
@@ -91,3 +120,55 @@ def test_joint_f1_harmonic_mean() -> None:
     assert abs(joint_f1(0.8, 0.5) - (2 * 0.8 * 0.5 / 1.3)) < 1e-9
     assert joint_f1(0.0, 0.0) == 0.0
     assert joint_f1(1.0, 0.0) == 0.0
+
+
+def test_filter_paired_successful_keeps_both_systems() -> None:
+    """Парный срез оставляет id, где обе системы success=true."""
+    records = [
+        _record("q1", "langgraph", success=True),
+        _record("q1", "dify", success=True),
+        _record("q2", "langgraph", success=False),
+        _record("q2", "dify", success=True),
+        _record("q3", "langgraph", success=True),
+        _record("q3", "dify", success=False),
+    ]
+    paired = filter_paired_successful(records)
+    assert {r.question_id for r in paired} == {"q1"}
+    assert len(paired) == 2
+    assert {r.system for r in paired} == {"langgraph", "dify"}
+
+
+def test_filter_paired_successful_requires_both_systems() -> None:
+    """Вопрос без записи одной из систем не попадает в парный срез."""
+    records = [
+        _record("q1", "langgraph", success=True),
+        _record("q2", "langgraph", success=True),
+        _record("q2", "dify", success=True),
+    ]
+    paired = filter_paired_successful(records)
+    assert {r.question_id for r in paired} == {"q2"}
+
+
+def test_filter_paired_successful_empty_when_no_pairs() -> None:
+    """Если нет парных успехов — пустой список."""
+    records = [
+        _record("q1", "langgraph", success=False),
+        _record("q1", "dify", success=True),
+    ]
+    assert filter_paired_successful(records) == []
+
+
+def test_compute_metrics_paired_slice_success_rate_is_100() -> None:
+    """На парном срезе success rate всегда 100% по построению."""
+    records = filter_paired_successful(
+        [
+            _record("q1", "langgraph", success=True),
+            _record("q1", "dify", success=True),
+        ]
+    )
+    lg = compute_metrics([r for r in records if r.system == "langgraph"])
+    dify = compute_metrics([r for r in records if r.system == "dify"])
+    assert lg.n == 1
+    assert dify.n == 1
+    assert lg.success_rate == 100.0
+    assert dify.success_rate == 100.0
